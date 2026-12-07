@@ -38,6 +38,89 @@ export class DeviceTracker extends BaseDeviceTracker<GoogDeviceDescriptor, never
     protected tableId = 'goog_device_list';
     private static deviceWsByUdid: Map<string, string> = new Map();
 
+    private readonly selectedDevices = new Set<string>();
+    private selectionOnly = false;
+
+    protected buildDeviceTable(): void {
+        super.buildDeviceTable();
+        const block = document.getElementById(this.elementId);
+        if (!block) {
+            return;
+        }
+        const rows = Array.from(block.querySelectorAll<HTMLElement>('[data-inventory-udid]'));
+        const available = new Set(rows.map((row) => row.dataset.inventoryUdid || ''));
+        this.selectedDevices.forEach((udid) => {
+            if (!available.has(udid)) {
+                this.selectedDevices.delete(udid);
+            }
+        });
+
+        const toolbar = document.createElement('div');
+        toolbar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;';
+        toolbar.setAttribute('aria-label', 'Independent device list selection');
+        const count = document.createElement('span');
+        count.setAttribute('aria-live', 'polite');
+        const all = document.createElement('button');
+        all.type = 'button';
+        all.textContent = 'Select all';
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.textContent = 'Deselect all';
+        const filter = document.createElement('button');
+        filter.type = 'button';
+        const heading = document.createElement('strong');
+        heading.textContent = 'Device list filter';
+        heading.style.flexBasis = '100%';
+        toolbar.append(heading, all, clear, filter, count);
+        block.insertBefore(toolbar, block.children.item(1));
+
+        const update = (): void => {
+            rows.forEach((row) => {
+                const checked = this.selectedDevices.has(row.dataset.inventoryUdid || '');
+                const checkbox = row.querySelector<HTMLInputElement>('input.inventory-selection');
+                if (checkbox) {
+                    checkbox.checked = checked;
+                }
+                row.style.display = this.selectionOnly && !checked ? 'none' : '';
+            });
+            count.textContent = `${this.selectedDevices.size} of ${rows.length} selected`;
+            all.disabled = rows.length === 0 || this.selectedDevices.size === rows.length;
+            clear.disabled = this.selectedDevices.size === 0;
+            filter.textContent = this.selectionOnly ? 'Show all devices' : 'Show selected only';
+            filter.setAttribute('aria-pressed', String(this.selectionOnly));
+        };
+        rows.forEach((row) => {
+            const checkbox = row.querySelector<HTMLInputElement>('input.inventory-selection');
+            if (!checkbox) {
+                return;
+            }
+            checkbox.onchange = (): void => {
+                const udid = row.dataset.inventoryUdid || '';
+                if (checkbox.checked) {
+                    this.selectedDevices.add(udid);
+                } else {
+                    this.selectedDevices.delete(udid);
+                }
+                update();
+            };
+        });
+        all.onclick = (): void => {
+            available.forEach((udid) => this.selectedDevices.add(udid));
+            update();
+        };
+        clear.onclick = (): void => {
+            this.selectedDevices.clear();
+            this.selectionOnly = false;
+            update();
+        };
+        filter.onclick = (): void => {
+            this.selectionOnly = !this.selectionOnly;
+            update();
+        };
+        update();
+    }
+
+
     public static start(hostItem: HostItem): DeviceTracker {
         const url = this.buildUrlForTracker(hostItem).toString();
         let instance = this.instancesByUrl.get(url);
@@ -199,6 +282,20 @@ export class DeviceTracker extends BaseDeviceTracker<GoogDeviceDescriptor, never
             </div>
             <div id="${servicesId}" class="services"></div>
         </div>`.content;
+        const deviceCard = row.querySelector<HTMLElement>('.device');
+        const header = row.querySelector<HTMLElement>('.device-header');
+        if (deviceCard && header) {
+            deviceCard.dataset.inventoryUdid = device.udid;
+            const label = document.createElement('label');
+            label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'inventory-selection';
+            checkbox.setAttribute('aria-label', `Select device ${device.udid} for list filtering`);
+            checkbox.checked = this.selectedDevices.has(device.udid);
+            label.append(checkbox, document.createTextNode('Select'));
+            header.insertBefore(label, header.firstChild);
+        }
         const services = row.getElementById(servicesId);
         if (!services) {
             return;
