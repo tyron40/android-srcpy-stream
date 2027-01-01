@@ -28,6 +28,7 @@ const fastCapture = (serial: string): Promise<Buffer> => new Promise((resolve, r
 });
 const legacySerial = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const localOnly = (address?: string): boolean => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+import { createPhoneNavigation } from '../goog-device/services/PhoneNavigationService';
 import { EnvName } from '../EnvName';
 import { MirrorActionService } from '../goog-device/services/MirrorActionService';
 import { MirrorActionRequest } from '../../types/MirrorAction';
@@ -101,6 +102,7 @@ export class HttpServer extends TypedEmitter<HttpServerEvents> implements Servic
     public async start(): Promise<void> {
         this.mainApp = express();
         this.mainApp.use(express.json({ limit: '1mb' }));
+        this.mainApp.use('/phone-navigation', createPhoneNavigation());
         // Allow the public dashboard to communicate with the companion on the user's own PC.
         this.mainApp.use((req, res, next) => {
             const origin = req.headers.origin;

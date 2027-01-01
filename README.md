@@ -225,3 +225,20 @@ Currently, support of WebSocket protocol added to v1.19 of scrcpy
 [webgl]: https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API
 [workers]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API
 [webcodecs]: https://w3c.github.io/webcodecs/
+
+### Phone navigation in ws-scrcpy
+
+On the local Android device list, select phones and open **Phone navigation**.
+The same panel is available inside an Android scrcpy viewer. Start from an
+article already open on each phone and run navigation on the selection or on
+all authorized ADB devices. Each device has its own progress and can be stopped
+individually. Leave the count blank to continue until a page has no usable Next
+control. The app also stops on a repeated destination or a protected prompt.
+
+Enable hosted vision to let Featherless identify a missing control from a
+screenshot. Review the marked tap for the particular phone before applying it.
+The default integration uses the existing Render relay. Set
+`FEATHERLESS_API_KEY` in the **local ws-scrcpy server environment** to use your
+Featherless account directly. Provider quotas apply. These controls are
+available from the local dashboard at `http://localhost:8000` (or the
+configured local port).

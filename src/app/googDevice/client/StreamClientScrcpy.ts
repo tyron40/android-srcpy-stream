@@ -1,3 +1,4 @@
+import { phoneNavigationButton } from './PhoneNavigation';
 import { BaseClient } from '../../client/BaseClient';
 import { ParamsStreamScrcpy } from '../../../types/ParamsStreamScrcpy';
 import { GoogMoreBox } from '../toolbox/GoogMoreBox';
@@ -415,6 +416,7 @@ export class StreamClientScrcpy
     private createSyncControls(udid: string): HTMLElement {
         const holder = document.createElement('div');
         holder.className = 'sync-controls';
+        holder.appendChild(phoneNavigationButton(() => [udid]));
 
         const enabledLabel = document.createElement('label');
         enabledLabel.innerText = 'Broadcast my actions from this master to selected targets ';

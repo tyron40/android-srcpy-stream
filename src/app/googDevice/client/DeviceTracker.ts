@@ -4,6 +4,7 @@ import { SERVER_PORT } from '../../../common/Constants';
 import { ACTION } from '../../../common/Action';
 import GoogDeviceDescriptor from '../../../types/GoogDeviceDescriptor';
 import { ControlCenterCommand } from '../../../common/ControlCenterCommand';
+import { phoneNavigationButton } from './PhoneNavigation';
 import { StreamClientScrcpy } from './StreamClientScrcpy';
 import SvgImage from '../../ui/SvgImage';
 import { html } from '../../ui/HtmlTag';
@@ -71,7 +72,7 @@ export class DeviceTracker extends BaseDeviceTracker<GoogDeviceDescriptor, never
         const heading = document.createElement('strong');
         heading.textContent = 'Device list filter';
         heading.style.flexBasis = '100%';
-        toolbar.append(heading, all, clear, filter, count);
+        toolbar.append(heading, all, clear, filter, count, phoneNavigationButton(() => [...this.selectedDevices]));
         block.insertBefore(toolbar, block.children.item(1));
 
         const update = (): void => {
