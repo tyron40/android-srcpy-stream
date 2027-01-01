@@ -9,6 +9,7 @@ type DeviceStatus = {
 };
 type Proposal = { id: string; image: string; label: string; point?: { x: number; y: number } };
 type Status = { devices: DeviceStatus[]; proposal?: Proposal };
+type VisionStatus = { reachable: boolean; models: string[]; setup: string; setupRunning: boolean };
 
 async function request<T>(action: string, data: object): Promise<T> {
     const response = await fetch('/phone-navigation/' + action, {
@@ -58,11 +59,22 @@ function showAgent(targets: string[]): void {
                 <canvas data-role="frame" style="max-width:100%;max-height:45vh;width:auto;height:auto;" aria-label="Phone screenshot for review"></canvas>
                 <p><button data-role="approve" type="button">Approve</button> <button data-role="skip" type="button">Skip</button></p>
             </section>
+            <label>Vision <select data-role="provider">
+                <option value="local">Local Ollama</option><option value="hosted">Hosted Featherless</option>
+            </select></label>
+            <div data-role="local-options">
+                <label>Local model <select data-role="model">
+                    <option value="qwen2.5vl:3b">Qwen2.5-VL 3B</option><option value="qwen2.5vl:7b">Qwen2.5-VL 7B</option>
+                </select></label>
+                <button data-role="setup" type="button">Set up local vision</button>
+                <button data-role="check" type="button">Check setup</button>
+                <p data-role="vision-status" role="status"></p>
+            </div>
             <form data-role="form">
                 <label for="phone-agent-message">Message</label>
                 <textarea data-role="message" id="phone-agent-message" required maxlength="1500" rows="3"
                     placeholder="What would you like the phone to do?" style="display:block;width:100%;box-sizing:border-box"></textarea>
-                <label><input data-role="share" type="checkbox"> Send phone screenshots to Featherless for this task</label>
+                <label data-role="hosted-share" hidden><input data-role="share" type="checkbox"> Send phone screenshots to Featherless for this task</label>
                 <p><button type="submit" data-role="send">Send</button> <button type="button" data-role="follow">Continue with follow-up</button></p>
             </form>
             <p data-role="status" role="status"></p>
@@ -74,6 +86,17 @@ function showAgent(targets: string[]): void {
     const scope = get<HTMLSelectElement>('scope');
     const field = get<HTMLTextAreaElement>('message');
     const share = get<HTMLInputElement>('share');
+    const provider = get<HTMLSelectElement>('provider');
+    const model = get<HTMLSelectElement>('model');
+    const setupButton = get<HTMLButtonElement>('setup');
+    let setupTimer = 0;
+    let setupPolls = 0;
+    try {
+        if (localStorage.getItem('phone-agent-vision') === 'hosted') provider.value = 'hosted';
+        if (localStorage.getItem('phone-agent-model') === 'qwen2.5vl:7b') model.value = 'qwen2.5vl:7b';
+    } catch {
+        /* Keep local defaults. */
+    }
     const canvas = get<HTMLCanvasElement>('frame');
     const status = get('status');
     const chat = get('chat');
@@ -210,9 +233,65 @@ function showAgent(targets: string[]): void {
         }
     }
 
+    function visibility(): void {
+        const hosted = provider.value === 'hosted';
+        get('local-options').hidden = hosted;
+        get('hosted-share').hidden = !hosted;
+        share.checked = false;
+        try {
+            localStorage.setItem('phone-agent-vision', provider.value);
+            localStorage.setItem('phone-agent-model', model.value);
+        } catch {
+            /* Session only. */
+        }
+    }
+
+    async function checkVision(): Promise<void> {
+        window.clearTimeout(setupTimer);
+        if (!panel.open || provider.value !== 'local') return;
+        try {
+            const result = await request<VisionStatus>('vision/status', {});
+            if (!panel.open || provider.value !== 'local') return;
+            const ready = result.models.includes(model.value);
+            setupButton.disabled = result.setupRunning;
+            get('vision-status').textContent = ready
+                ? model.value + ' is ready. Screenshots stay on this PC.'
+                : result.setup ||
+                  (result.reachable ? 'Download this model to use local vision.' : 'Start with Set up local vision.');
+            if (!ready && (result.setupRunning || setupPolls-- > 0))
+                setupTimer = window.setTimeout(() => void checkVision(), 3000);
+        } catch (error: unknown) {
+            report(error);
+        }
+    }
+
+    provider.onchange = () => {
+        visibility();
+        void checkVision();
+    };
+    model.onchange = () => {
+        visibility();
+        void checkVision();
+    };
+    get('check').onclick = () => void checkVision();
+    setupButton.onclick = async () => {
+        setupButton.disabled = true;
+        try {
+            const result = await request<{ started: boolean }>('vision/setup', { model: model.value });
+            get('vision-status').textContent = result.started
+                ? 'Starting local setup…'
+                : 'Local setup is already running.';
+            setupPolls = 10;
+            setupTimer = window.setTimeout(() => void checkVision(), 1000);
+        } catch (error: unknown) {
+            setupButton.disabled = false;
+            report(error);
+        }
+    };
+    visibility();
     async function send(followUp: boolean): Promise<void> {
         if (sending || !field.reportValidity()) return;
-        if (!share.checked) {
+        if (provider.value === 'hosted' && !share.checked) {
             report('Enable screenshot sharing before sending the task.');
             return;
         }
@@ -228,7 +307,9 @@ function showAgent(targets: string[]): void {
                 targets: requested,
                 all,
                 message: field.value,
-                share: true,
+                share: share.checked,
+                provider: provider.value,
+                model: model.value,
                 followUp,
             });
             serial = result.started.includes(serial) ? serial : result.started[0];
@@ -265,6 +346,7 @@ function showAgent(targets: string[]): void {
         () => {
             version++;
             window.clearTimeout(polling);
+            window.clearTimeout(setupTimer);
             panel.remove();
             if (savedPanel === panel) savedPanel = undefined;
         },
@@ -272,5 +354,6 @@ function showAgent(targets: string[]): void {
     );
     document.body.append(panel);
     panel.showModal();
+    void checkVision();
     void refresh();
 }

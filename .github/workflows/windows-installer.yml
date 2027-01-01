@@ -27,6 +27,7 @@ jobs:
         shell: pwsh
         run: |
           npm ci --no-audit --no-fund
+          node --test test/phone-navigation.test.cjs test/local-phone-vision.test.cjs
           npm run dist
           if (!(Test-Path dist/index.js)) { throw 'Build did not produce dist/index.js' }
       - name: Prepare portable bundle
@@ -36,6 +37,7 @@ jobs:
           Copy-Item (Get-Command node).Source bundle/node.exe
           Copy-Item windows/Start-Device-Control.cmd bundle/
           Copy-Item windows/Launch-Device-Control.ps1 bundle/
+          Copy-Item windows/Setup-Local-Vision.ps1 bundle/
           Copy-Item dist bundle/dist -Recurse
           if (!(Test-Path bundle/dist/package.json)) { throw 'Generated dist/package.json is missing' }
           Push-Location bundle/dist

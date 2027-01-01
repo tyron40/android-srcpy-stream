@@ -1,11 +1,15 @@
 import { randomBytes } from 'crypto';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
 import { Router } from 'express';
 import { ControlCenter } from './ControlCenter';
 
 const exec = promisify(execFile);
 const { runPhoneAgent, parseScreen } = require('./PhoneNavigationEngine.cjs');
+const { createLocalVision, models } = require('./LocalPhoneVision.cjs');
+const localVision = createLocalVision();
 const relay = 'https://freedom-code-vision.onrender.com/agent/plan';
 type Point = { x: number; y: number };
 type Frame = { image: string; width: number; height: number };
@@ -15,6 +19,8 @@ type Session = {
     notes: string[];
     history: string[];
     learned: Map<string, string>;
+    provider: 'hosted' | 'local';
+    model: string;
     status: string;
     message: string;
     proposal?: Proposal;
@@ -77,6 +83,7 @@ export function createPhoneNavigation(): Router {
     const router = Router();
     const runs = new Map<string, Session>();
     let queue: Promise<unknown> = Promise.resolve();
+    let setupRunning = false;
 
     router.use((req, res, next) => {
         res.set('Cache-Control', 'no-store');
@@ -170,11 +177,19 @@ export function createPhoneNavigation(): Router {
             goal: session.goal,
             history: session.history,
             learned: session.learned,
+            useVisionRecovery: session.provider === 'local',
             signal,
             report,
             planNext(frame: Frame, context: object) {
                 const task = queue.then(() =>
-                    planNext(frame, { ...context, followUps: session.notes.slice(-5) }, signal, report),
+                    session.provider === 'local'
+                        ? localVision.plan(
+                              session.model,
+                              frame,
+                              { ...context, followUps: session.notes.slice(-5) },
+                              signal,
+                          )
+                        : planNext(frame, { ...context, followUps: session.notes.slice(-5) }, signal, report),
                 );
                 queue = task.catch(() => undefined);
                 return task;
@@ -212,19 +227,71 @@ export function createPhoneNavigation(): Router {
             });
     }
 
+    router.post('/vision/status', async (_req, res) => {
+        let setup = '';
+        if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+            try {
+                setup = readFileSync(
+                    join(process.env.LOCALAPPDATA, 'DeviceControlCenter', 'local-vision-status.txt'),
+                    'utf8',
+                )
+                    .replace(/^\uFEFF/, '')
+                    .trim()
+                    .slice(0, 500);
+            } catch {
+                /* Setup has not run yet. */
+            }
+        }
+        res.json({ ...(await localVision.status()), setup, setupRunning });
+    });
+    router.post('/vision/setup', (req, res) => {
+        const model = models.includes(req.body?.model) ? req.body.model : models[0];
+        const script = join(dirname(process.execPath), 'Setup-Local-Vision.ps1');
+        if (process.platform !== 'win32' || !existsSync(script)) {
+            res.status(409).json({ error: 'Install Ollama locally and run ollama pull ' + model + '.' });
+            return;
+        }
+        if (setupRunning) {
+            res.json({ started: false });
+            return;
+        }
+        setupRunning = true;
+        const child = spawn(
+            'powershell.exe',
+            ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', script, '-Model', model],
+            { detached: true, stdio: 'ignore', windowsHide: false },
+        );
+        child.once('error', () => {
+            setupRunning = false;
+        });
+        child.once('close', () => {
+            setupRunning = false;
+        });
+        child.unref();
+        res.json({ started: true });
+    });
+
     router.post('/start', async (req, res) => {
-        const { targets, all, message, share, followUp } = req.body || {};
+        const { targets, all, message, share, followUp, provider = 'hosted', model = models[0] } = req.body || {};
         const goal = typeof message === 'string' ? message.trim() : '';
         if (
             !goal ||
             goal.length > 1500 ||
-            share !== true ||
+            !['local', 'hosted'].includes(provider) ||
+            (provider === 'hosted' && share !== true) ||
+            (provider === 'local' && !models.includes(model)) ||
             (all !== true && (!Array.isArray(targets) || !targets.every((target) => typeof target === 'string')))
         ) {
-            res.status(400).json({ error: 'Enter a task, select phones, and enable hosted screenshot sharing.' });
+            res.status(400).json({
+                error: 'Enter a task and choose a supported vision provider. Hosted mode requires screenshot sharing.',
+            });
             return;
         }
         try {
+            if (provider === 'local' && !(await localVision.status()).models.includes(model)) {
+                res.status(409).json({ error: 'Set up the selected Ollama model first.' });
+                return;
+            }
             const center = ControlCenter.getInstance();
             await center.init();
             const connected = center
@@ -248,6 +315,8 @@ export function createPhoneNavigation(): Router {
                     notes: old ? [...old.notes, goal].slice(-5) : [],
                     history: old ? [...old.history, 'Follow-up received after: ' + old.message].slice(-12) : [],
                     learned: runs.get(serial)?.learned || new Map(),
+                    provider,
+                    model,
                     status: 'running',
                     message: 'Starting the task…',
                     controller: new AbortController(),

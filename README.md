@@ -231,9 +231,16 @@ Currently, support of WebSocket protocol added to v1.19 of scrcpy
 Open **Phone Agent** from the Android device list or a scrcpy viewer in your
 local dashboard. The chat displays live, interactive mirrors and runs tasks
 independently on the active phone, the selected phones, or all authorized
-ADB devices. Type a task in ordinary language and enable screenshot sharing.
-The agent uses the hosted Featherless relay configured for the Windows
-companion and sends each phone's current screenshot separately.
+ADB devices. Type a task in ordinary language. **Local Ollama** is the default
+vision provider. Use **Set up local vision** on Windows to install Ollama and
+download Qwen2.5-VL 3B or 7B. The 3B model is the smaller starting point. You
+can also run `ollama pull qwen2.5vl:3b` yourself on a machine running Ollama.
+Initial setup needs an internet connection. Once the model is ready, inference
+uses loopback on port 11434 and does not send screenshots to Render.
+
+Choose **Hosted Featherless** and enable screenshot sharing to use the existing
+Render relay. That choice is explicit and local inference never falls back to
+a hosted request automatically.
 
 The agent checks the screen after each action. It remembers recent progress
 and recovers from interruptions during the task. Select a phone to see its
@@ -251,3 +258,19 @@ area of the ad to reveal the controls and use Android Back if the ad redirects
 the phone. If needed, it reopens the original app or supported browser page.
 Successful close controls are remembered separately for each phone during the
 companion session.
+
+#### Local close-control refinement
+
+When the local model detects an ad but cannot locate its close control, the
+agent checks zoomed crops of the upper screen corners and maps coordinates
+back to the original phone frame. If a separate OmniParser installation is
+serving its official API at `127.0.0.1:8001`, its clickable icon detections can
+help guide the zoom pass. The Windows setup does not bundle the Python/CUDA
+stack or model weights for OmniParser. Set those up using the upstream
+instructions, then run `omniparserserver.py` with `--host 127.0.0.1 --port 8001`.
+[OmniParser](https://github.com/microsoft/OmniParser)
+
+Run the local recovery and coordinate tests with
+`node --test test/phone-navigation.test.cjs test/local-phone-vision.test.cjs`.
+The tests replay delayed exits, multi-stage ads, Store redirects, detector
+outages, and cropped coordinates without an account or API key.

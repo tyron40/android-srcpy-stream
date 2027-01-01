@@ -219,7 +219,12 @@ function createRecovery(goal, learned = new Map()) {
                 };
             }
         }
-        if (state.waits++ < 8) return { action: 'wait', message: 'Waiting for the advertisement’s close button.' };
+        if (state.waits++ < 8)
+            return {
+                action: 'wait',
+                inspect: state.waits === 2 || state.waits === 5,
+                message: 'Waiting for the advertisement’s close button.',
+            };
         if (!state.probed) {
             const point = emptyPoint(nodes, frame.width, frame.height);
             state.probed = true;

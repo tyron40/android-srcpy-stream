@@ -151,7 +151,10 @@ function actionFor(plan, nodes, items, frame, goal) {
     return { args: ['tap', point.x, point.y], review, label, point, grounded: Boolean(item?.target) };
 }
 
-async function runPhoneAgent(device, { goal, history, signal, planNext, approve, report, learned, delay = wait }) {
+async function runPhoneAgent(
+    device,
+    { goal, history, signal, planNext, approve, report, learned, useVisionRecovery, delay = wait },
+) {
     const recovery = createRecovery(goal, learned);
     async function rescue(action, nodes, state) {
         if (action.action === 'ask') return { status: 'waiting', message: action.message };
@@ -190,7 +193,7 @@ async function runPhoneAgent(device, { goal, history, signal, planNext, approve,
         const items = describe(nodes);
         const state = signature(nodes);
         const interruption = recovery.step(nodes, items, frame);
-        if (interruption) {
+        if (interruption && !(useVisionRecovery && interruption.inspect)) {
             const outcome = await rescue(interruption, nodes, state);
             if (outcome) return outcome;
             continue;
@@ -211,6 +214,11 @@ async function runPhoneAgent(device, { goal, history, signal, planNext, approve,
         if (plan.action === 'recover') {
             const visual = recovery.step(nodes, items, frame, plan);
             const outcome = await rescue(visual, nodes, state);
+            if (outcome) return outcome;
+            continue;
+        }
+        if (interruption) {
+            const outcome = await rescue(interruption, nodes, state);
             if (outcome) return outcome;
             continue;
         }
