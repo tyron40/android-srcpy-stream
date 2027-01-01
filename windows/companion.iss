@@ -1,5 +1,5 @@
 #define AppName "Device Control Center"
-#define AppVersion "0.2.0"
+#define AppVersion "0.2.1"
 [Setup]
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -27,5 +27,4 @@ Name: "{autoprograms}\Set up Device Control Center Local Vision"; Filename: "{sy
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Run]
-Filename: "{app}\Start-Device-Control.cmd"; Description: "Start Device Control Center"; Flags: postinstall skipifsilent nowait
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File ""{app}\Setup-Local-Vision.ps1"""; Description: "Set up offline vision with Ollama (about 3.2 GB model download)"; Flags: postinstall skipifsilent nowait
+Filename: "{app}\Start-Device-Control.cmd"; Description: "Start Device Control Center and prepare local vision"; Flags: postinstall skipifsilent nowait

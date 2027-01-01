@@ -11,6 +11,20 @@ try {
     try {
         $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2
         $healthy = ($response.StatusCode -eq 200)
+        if ($healthy) {
+            $status = $null
+            try {
+                $status = Invoke-RestMethod -Uri ($url + 'phone-navigation/vision/status') -Method Post -Headers @{ Origin = $url.TrimEnd('/'); 'X-Phone-Navigation' = 'local' } -ContentType 'application/json' -Body '{}' -TimeoutSec 8
+            } catch {}
+            if ($status.setupVersion -ne 2) {
+                $owned = Get-CimInstance Win32_Process -Filter "name = 'node.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ExecutablePath -eq $node -and $_.CommandLine -like "*$server*" }
+                if ($owned) {
+                    $owned | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction Stop }
+                    $healthy = $false
+                }
+            }
+        }
     } catch {}
     if (-not $healthy) {
         $outLog = Join-Path (Split-Path $log) 'server-output.log'
@@ -25,6 +39,17 @@ try {
             } catch {}
         }
         if (-not $healthy) { throw "Server did not start at $url within 45 seconds. Read $errLog" }
+    }
+    $setup = Join-Path $root 'Setup-Local-Vision.ps1'
+    if (Test-Path -LiteralPath $setup -PathType Leaf) {
+        $model = 'qwen2.5vl:3b'
+        try {
+            $state = Get-Content -LiteralPath (Join-Path (Split-Path $log) 'local-vision-setup.json') -Raw | ConvertFrom-Json
+            if ($state.model -in @('qwen2.5vl:3b', 'qwen2.5vl:7b')) { $model = $state.model }
+        } catch {}
+        Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', ('"' + $setup + '"'), '-Model', $model
+        )
     }
     $browsers = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",

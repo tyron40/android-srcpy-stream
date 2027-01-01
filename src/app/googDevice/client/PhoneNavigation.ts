@@ -9,7 +9,14 @@ type DeviceStatus = {
 };
 type Proposal = { id: string; image: string; label: string; point?: { x: number; y: number } };
 type Status = { devices: DeviceStatus[]; proposal?: Proposal };
-type VisionStatus = { reachable: boolean; models: string[]; setup: string; setupRunning: boolean };
+type VisionStatus = {
+    reachable: boolean;
+    models: string[];
+    setup: string;
+    setupRunning: boolean;
+    phase: string;
+    automatic: boolean;
+};
 
 async function request<T>(action: string, data: object): Promise<T> {
     const response = await fetch('/phone-navigation/' + action, {
@@ -66,8 +73,8 @@ function showAgent(targets: string[]): void {
                 <label>Local model <select data-role="model">
                     <option value="qwen2.5vl:3b">Qwen2.5-VL 3B</option><option value="qwen2.5vl:7b">Qwen2.5-VL 7B</option>
                 </select></label>
-                <button data-role="setup" type="button">Set up local vision</button>
-                <button data-role="check" type="button">Check setup</button>
+                <button data-role="setup" type="button" hidden>Retry setup</button>
+                <button data-role="cancel-queued" type="button" hidden>Cancel queued request</button>
                 <p data-role="vision-status" role="status"></p>
             </div>
             <form data-role="form">
@@ -90,7 +97,20 @@ function showAgent(targets: string[]): void {
     const model = get<HTMLSelectElement>('model');
     const setupButton = get<HTMLButtonElement>('setup');
     let setupTimer = 0;
-    let setupPolls = 0;
+    let visionReady = false;
+    let setupPending = false;
+    let autoAttempted = false;
+    let setupStartedAt = 0;
+    type PendingTask = {
+        targets: string[];
+        all: boolean;
+        message: string;
+        share: boolean;
+        provider: string;
+        model: string;
+        followUp: boolean;
+    };
+    let queued: PendingTask | undefined;
     try {
         if (localStorage.getItem('phone-agent-vision') === 'hosted') provider.value = 'hosted';
         if (localStorage.getItem('phone-agent-model') === 'qwen2.5vl:7b') model.value = 'qwen2.5vl:7b';
@@ -246,49 +266,93 @@ function showAgent(targets: string[]): void {
         }
     }
 
+    async function startSetup(): Promise<void> {
+        if (setupPending) return;
+        autoAttempted = true;
+        setupPending = true;
+        setupStartedAt = Date.now();
+        setupButton.hidden = true;
+        get('vision-status').textContent = 'Starting automatic local setup…';
+        try {
+            await request('vision/setup', { model: model.value });
+            setupTimer = window.setTimeout(() => void checkVision(), 1000);
+        } catch (error: unknown) {
+            setupPending = false;
+            setupButton.hidden = false;
+            report(error);
+        }
+    }
+
     async function checkVision(): Promise<void> {
         window.clearTimeout(setupTimer);
         if (!panel.open || provider.value !== 'local') return;
+        const requestedModel = model.value;
         try {
             const result = await request<VisionStatus>('vision/status', {});
-            if (!panel.open || provider.value !== 'local') return;
-            const ready = result.models.includes(model.value);
-            setupButton.disabled = result.setupRunning;
-            get('vision-status').textContent = ready
-                ? model.value + ' is ready. Screenshots stay on this PC.'
-                : result.setup ||
-                  (result.reachable ? 'Download this model to use local vision.' : 'Start with Set up local vision.');
-            if (!ready && (result.setupRunning || setupPolls-- > 0))
+            if (!panel.open || provider.value !== 'local' || model.value !== requestedModel) return;
+            visionReady = result.models.includes(requestedModel);
+            const grace = setupPending && Date.now() - setupStartedAt < 8000;
+            if (visionReady || (!result.setupRunning && !grace)) setupPending = false;
+            setupButton.hidden = visionReady || result.setupRunning || setupPending || !result.automatic;
+            get('vision-status').textContent = visionReady
+                ? requestedModel + ' is ready. Screenshots stay on this PC.'
+                : result.setup || (result.automatic ? 'Preparing local vision…' : 'Local Ollama is unavailable.');
+            if (visionReady) {
+                if (queued?.model === requestedModel) {
+                    const task = queued;
+                    clearQueued();
+                    await submit(task);
+                }
+            } else if (result.setupRunning || setupPending) {
                 setupTimer = window.setTimeout(() => void checkVision(), 3000);
+            } else if (result.automatic && !autoAttempted && result.phase !== 'failed') {
+                await startSetup();
+            } else if (queued) {
+                status.textContent = 'Your request is queued. Retry setup to run it, or cancel it.';
+            }
         } catch (error: unknown) {
             report(error);
         }
     }
 
-    provider.onchange = () => {
+    function clearQueued(): void {
+        queued = undefined;
+        get('cancel-queued').hidden = true;
+        provider.disabled = false;
+        model.disabled = false;
+    }
+
+    provider.onchange = model.onchange = () => {
+        visionReady = false;
+        autoAttempted = false;
         visibility();
         void checkVision();
     };
-    model.onchange = () => {
-        visibility();
-        void checkVision();
-    };
-    get('check').onclick = () => void checkVision();
-    setupButton.onclick = async () => {
-        setupButton.disabled = true;
-        try {
-            const result = await request<{ started: boolean }>('vision/setup', { model: model.value });
-            get('vision-status').textContent = result.started
-                ? 'Starting local setup…'
-                : 'Local setup is already running.';
-            setupPolls = 10;
-            setupTimer = window.setTimeout(() => void checkVision(), 1000);
-        } catch (error: unknown) {
-            setupButton.disabled = false;
-            report(error);
-        }
+    setupButton.onclick = () => void startSetup();
+    get('cancel-queued').onclick = () => {
+        clearQueued();
+        status.textContent = 'Queued request canceled.';
     };
     visibility();
+
+    async function submit(task: PendingTask): Promise<void> {
+        if (sending) return;
+        sending = true;
+        try {
+            const result = await request<{ started: string[] }>('start', task);
+            serial = result.started.includes(serial) ? serial : result.started[0];
+            picker.value = serial;
+            draw();
+            if (field.value === task.message) field.value = '';
+            status.textContent = 'Sent to ' + result.started.length + ' phone(s).';
+            await poll();
+        } catch (error: unknown) {
+            report(error);
+        } finally {
+            sending = false;
+        }
+    }
+
     async function send(followUp: boolean): Promise<void> {
         if (sending || !field.reportValidity()) return;
         if (provider.value === 'hosted' && !share.checked) {
@@ -301,28 +365,25 @@ function showAgent(targets: string[]): void {
             report('Choose at least one phone.');
             return;
         }
-        sending = true;
-        try {
-            const result = await request<{ started: string[] }>('start', {
-                targets: requested,
-                all,
-                message: field.value,
-                share: share.checked,
-                provider: provider.value,
-                model: model.value,
-                followUp,
-            });
-            serial = result.started.includes(serial) ? serial : result.started[0];
-            picker.value = serial;
-            draw();
-            field.value = '';
-            status.textContent = 'Sent to ' + result.started.length + ' phone(s).';
-            await poll();
-        } catch (error: unknown) {
-            report(error);
-        } finally {
-            sending = false;
+        const task = {
+            targets: requested,
+            all,
+            message: field.value,
+            share: share.checked,
+            provider: provider.value,
+            model: model.value,
+            followUp,
+        };
+        if (task.provider === 'local' && !visionReady) {
+            queued = task;
+            provider.disabled = true;
+            model.disabled = true;
+            get('cancel-queued').hidden = false;
+            status.textContent = 'Request queued. It will run when your local model is ready.';
+            await checkVision();
+            return;
         }
+        await submit(task);
     }
 
     function decide(decision: boolean): void {

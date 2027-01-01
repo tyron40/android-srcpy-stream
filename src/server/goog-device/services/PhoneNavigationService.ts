@@ -227,39 +227,61 @@ export function createPhoneNavigation(): Router {
             });
     }
 
-    router.post('/vision/status', async (_req, res) => {
-        let setup = '';
-        if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-            try {
-                setup = readFileSync(
-                    join(process.env.LOCALAPPDATA, 'DeviceControlCenter', 'local-vision-status.txt'),
-                    'utf8',
-                )
-                    .replace(/^\uFEFF/, '')
-                    .trim()
-                    .slice(0, 500);
-            } catch {
-                /* Setup has not run yet. */
+    const setupScript = join(dirname(process.execPath), 'Setup-Local-Vision.ps1');
+    const canSetUp = process.platform === 'win32' && existsSync(setupScript);
+    function readSetup() {
+        if (!canSetUp || !process.env.LOCALAPPDATA) return { phase: '', message: '', running: false };
+        try {
+            const path = join(process.env.LOCALAPPDATA, 'DeviceControlCenter', 'local-vision-setup.json');
+            const { phase, message, pid } = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''));
+            const text = typeof message === 'string' ? message.slice(0, 500) : '';
+            const active = ['checking', 'downloading', 'installing', 'starting', 'pulling'].includes(phase);
+            if (active && Number.isInteger(pid) && pid > 0) {
+                try {
+                    process.kill(pid, 0);
+                    return { phase, message: text, running: true };
+                } catch {
+                    return {
+                        phase: 'failed',
+                        message: 'Setup stopped before finishing. Retry to continue.',
+                        running: false,
+                    };
+                }
             }
+            return { phase, message: text, running: false };
+        } catch {
+            return { phase: '', message: '', running: false };
         }
-        res.json({ ...(await localVision.status()), setup, setupRunning });
+    }
+
+    router.post('/vision/status', async (_req, res) => {
+        const setup = readSetup();
+        res.json({
+            ...(await localVision.status()),
+            setup: setup.message,
+            phase: setup.phase,
+            setupRunning: setupRunning || setup.running,
+            automatic: canSetUp,
+            setupVersion: 2,
+        });
     });
     router.post('/vision/setup', (req, res) => {
         const model = models.includes(req.body?.model) ? req.body.model : models[0];
-        const script = join(dirname(process.execPath), 'Setup-Local-Vision.ps1');
-        if (process.platform !== 'win32' || !existsSync(script)) {
-            res.status(409).json({ error: 'Install Ollama locally and run ollama pull ' + model + '.' });
+        if (!canSetUp) {
+            res.status(409).json({
+                error: 'Automatic Ollama setup is available from the Windows companion installer.',
+            });
             return;
         }
-        if (setupRunning) {
+        if (setupRunning || readSetup().running) {
             res.json({ started: false });
             return;
         }
         setupRunning = true;
         const child = spawn(
             'powershell.exe',
-            ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', script, '-Model', model],
-            { detached: true, stdio: 'ignore', windowsHide: false },
+            ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', setupScript, '-Model', model],
+            { detached: true, stdio: 'ignore', windowsHide: true },
         );
         child.once('error', () => {
             setupRunning = false;

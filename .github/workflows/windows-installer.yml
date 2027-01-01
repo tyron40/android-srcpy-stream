@@ -28,6 +28,12 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           node --test test/phone-navigation.test.cjs test/local-phone-vision.test.cjs
+          foreach ($script in @('windows/Setup-Local-Vision.ps1', 'windows/Launch-Device-Control.ps1')) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors) { throw ($parseErrors | Out-String) }
+          }
           npm run dist
           if (!(Test-Path dist/index.js)) { throw 'Build did not produce dist/index.js' }
       - name: Prepare portable bundle

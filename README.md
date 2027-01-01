@@ -232,9 +232,11 @@ Open **Phone Agent** from the Android device list or a scrcpy viewer in your
 local dashboard. The chat displays live, interactive mirrors and runs tasks
 independently on the active phone, the selected phones, or all authorized
 ADB devices. Type a task in ordinary language. **Local Ollama** is the default
-vision provider. Use **Set up local vision** on Windows to install Ollama and
-download Qwen2.5-VL 3B or 7B. The 3B model is the smaller starting point. You
-can also run `ollama pull qwen2.5vl:3b` yourself on a machine running Ollama.
+vision provider. The Windows companion starts setup when it opens. It reuses
+Ollama if installed, or downloads and verifies the official installer without
+depending on WinGet, then downloads the chosen model. Qwen2.5-VL 3B is the
+default; 7B is also available. If you send a task during setup, keep the Phone
+Agent open and it will submit the queued task once the model is ready.
 Initial setup needs an internet connection. Once the model is ready, inference
 uses loopback on port 11434 and does not send screenshots to Render.
 
