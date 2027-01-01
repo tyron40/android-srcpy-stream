@@ -106,7 +106,9 @@ export class HttpServer extends TypedEmitter<HttpServerEvents> implements Servic
         // Allow the public dashboard to communicate with the companion on the user's own PC.
         this.mainApp.use((req, res, next) => {
             const origin = req.headers.origin;
-            if (origin === 'https://android-srcpy-control-center.onrender.com') {
+            const deviceInventoryRequest = req.path === '/devices' && ['GET', 'OPTIONS'].includes(req.method);
+            if (origin === 'https://android-srcpy-control-center.onrender.com' ||
+                (origin === 'https://android-srcpy-stream.onrender.com' && deviceInventoryRequest)) {
                 res.setHeader('Access-Control-Allow-Origin', origin);
                 res.setHeader('Vary', 'Origin');
                 res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
