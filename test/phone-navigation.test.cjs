@@ -228,3 +228,32 @@ test('reveals hidden controls with one tap in a verified clear ad surface', () =
     assert.deepEqual(recover.step(nodes, items, frame).args, ['tap', 48, 656]);
     assert.equal(recover.step(nodes, items, frame).action, 'back');
 });
+
+test('scrolls inside the player list and finishes after it stops moving', async () => {
+    let page = 0;
+    const inputs = [];
+    const device = {
+        observe: async () =>
+            parseScreen(
+                '<hierarchy><node class="androidx.recyclerview.widget.RecyclerView" package="app.sports" enabled="true" scrollable="true" bounds="[40,100][360,700]"><node class="android.widget.TextView" package="app.sports" enabled="true" text="Player ' +
+                    page +
+                    '" bounds="[40,130][360,180]"/></node></hierarchy>',
+            ),
+        frame: async () => ({ image: 'page-' + page, width: 400, height: 800 }),
+        input: async (args) => {
+            inputs.push(args);
+            page = Math.min(page + 1, 3);
+        },
+    };
+    const result = await run(device, {
+        goal: 'Scroll down this player list to the bottom of the page',
+        planNext: async (_frame, state) => {
+            const list = state.observations.find((item) => item.scrollable);
+            assert.ok(list);
+            return { action: 'scroll', direction: 'down', target: list.id, message: 'Scroll down' };
+        },
+    });
+    assert.equal(result.status, 'done');
+    assert.match(result.message, /stopped moving/);
+    assert.deepEqual(inputs, Array(5).fill(['swipe', 200, 568, 200, 280, 450]));
+});

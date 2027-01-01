@@ -90,3 +90,39 @@ test('detector filters ads, large rectangles, and boxes outside the screen', () 
         { x: 180, y: 150 },
     );
 });
+
+test('normalizes scroll_down from a local model even when it omits message', async () => {
+    const vision = createLocalVision(async (_url, options) => {
+        const payload = JSON.parse(options.body);
+        assert.ok(payload.format.properties.action.enum.includes('scroll'));
+        return Response.json({ message: { content: '{"action":"scroll_down","target":2}' } });
+    });
+    assert.deepEqual(await vision.plan('qwen2.5vl:3b', screenshot(), { goal: 'Scroll to the bottom' }), {
+        action: 'scroll',
+        direction: 'down',
+        target: '2',
+        message: 'Scrolling down.',
+    });
+});
+
+test('retries an unsupported model reply once with the same task and screenshot', async () => {
+    const requests = [];
+    const vision = createLocalVision(async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        return Response.json({
+            message: {
+                content:
+                    requests.length === 1
+                        ? '{"action":"keep_scrolling","message":"Continue"}'
+                        : '{"action":"scroll","direction":"down","message":"Scroll down the player list"}',
+            },
+        });
+    });
+    assert.equal(
+        (await vision.plan('qwen2.5vl:3b', screenshot(), { goal: 'Scroll down this player list' })).action,
+        'scroll',
+    );
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0].messages[1], requests[1].messages[1]);
+    assert.match(requests[1].messages[0].content, /last reply was invalid/);
+});

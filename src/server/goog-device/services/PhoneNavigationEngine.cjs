@@ -59,7 +59,7 @@ const usable = (node) => node.enabled && node.bounds && !node.password;
 function describe(nodes) {
     const items = [];
     for (const node of nodes) {
-        const label = node.label.slice(0, 180);
+        const label = node.label.slice(0, 180) || (node.scrollable ? 'Scrollable area' : '');
         if (!label || !usable(node)) continue;
         let hit = node;
         while (hit && !hit.clickable) hit = hit.parent;
@@ -91,7 +91,7 @@ function actionFor(plan, nodes, items, frame, goal) {
     if (plan.action === 'back' || plan.action === 'home') {
         return { args: ['keyevent', plan.action === 'back' ? 4 : 3], review: false };
     }
-    if (plan.action === 'swipe') {
+    if (plan.action === 'swipe' || plan.action === 'scroll') {
         const vectors = {
             up: [0.5, 0.78, 0.5, 0.3],
             down: [0.5, 0.3, 0.5, 0.78],
@@ -99,7 +99,18 @@ function actionFor(plan, nodes, items, frame, goal) {
             right: [0.28, 0.5, 0.78, 0.5],
         };
         if (!Object.hasOwn(vectors, plan.direction)) return null;
-        const points = vectors[plan.direction].map((n, i) => Math.floor(n * (i % 2 ? frame.height : frame.width)));
+        const inverse = { down: 'up', up: 'down', right: 'left', left: 'right' };
+        const target = items.find((item) => item.id === String(plan.target) && item.node.scrollable);
+        const areas = nodes.filter((node) => node.scrollable && usable(node));
+        const area = target?.node || (areas.length === 1 ? areas[0] : undefined);
+        const [left, top, right, bottom] = area?.bounds || [0, 0, frame.width, frame.height];
+        const xStart = Math.max(0, left),
+            yStart = Math.max(0, top);
+        const width = Math.min(frame.width, right) - xStart,
+            height = Math.min(frame.height, bottom) - yStart;
+        if (width <= 0 || height <= 0) return null;
+        const direction = plan.action === 'scroll' ? inverse[plan.direction] : plan.direction;
+        const points = vectors[direction].map((n, i) => Math.floor(i % 2 ? yStart + n * height : xStart + n * width));
         return { args: ['swipe', ...points, 450], review: false };
     }
     if (plan.action === 'text') {
@@ -184,6 +195,10 @@ async function runPhoneAgent(
 
     const recent = new Map();
     let unstable = 0;
+    const bottomTask = /\bscroll\b[\s\S]{0,90}\bbottom\b/i.test(goal);
+    let lastScroll;
+    let stagnantScrolls = 0;
+    let advanced = false;
     while (true) {
         signal.throwIfAborted();
         const nodes = await device.observe();
@@ -193,6 +208,24 @@ async function runPhoneAgent(
         const items = describe(nodes);
         const state = signature(nodes);
         const interruption = recovery.step(nodes, items, frame);
+        if (lastScroll) {
+            const sameApp = nodes[0]?.package === lastScroll.app;
+            if (interruption || !sameApp) stagnantScrolls = 0;
+            else if (state === lastScroll.state && frame.image === lastScroll.image) stagnantScrolls++;
+            else {
+                advanced = true;
+                stagnantScrolls = 0;
+            }
+            lastScroll = undefined;
+        }
+        if (
+            !interruption &&
+            advanced &&
+            stagnantScrolls >= 2 &&
+            nodes.some((node) => node.scrollable && usable(node))
+        ) {
+            return { status: 'done', message: 'The list stopped moving after two more downward scrolls.' };
+        }
         if (interruption && !(useVisionRecovery && interruption.inspect)) {
             const outcome = await rescue(interruption, nodes, state);
             if (outcome) return outcome;
@@ -203,7 +236,12 @@ async function runPhoneAgent(
             frame,
             {
                 goal,
-                observations: items.map(({ id, label, target }) => ({ id, label, actionable: Boolean(target) })),
+                observations: items.map(({ id, label, node, target }) => ({
+                    id,
+                    label,
+                    actionable: Boolean(target) || node.scrollable,
+                    scrollable: node.scrollable,
+                })),
                 foreground: nodes[0]?.package,
                 history: history.slice(-12),
                 ...recovery.context(),
@@ -225,6 +263,16 @@ async function runPhoneAgent(
         recovery.resume(nodes);
         if (plan.action === 'ask' || plan.action === 'done') {
             return { status: plan.action === 'ask' ? 'waiting' : 'done', message: plan.message };
+        }
+        if (plan.action === 'wait') {
+            const key = state + ':wait';
+            const checks = (recent.get(key) || 0) + 1;
+            recent.set(key, checks);
+            if (checks > 3) return { status: 'waiting', message: 'The screen did not change after waiting.' };
+            history.push('Waited and checked this screen again.');
+            report('Waiting for the screen to change.');
+            await delay(1500, undefined, { signal });
+            continue;
         }
         const action = actionFor(plan, nodes, items, frame, goal);
         if (!action)
@@ -262,6 +310,16 @@ async function runPhoneAgent(
         unstable = 0;
         signal.throwIfAborted();
         await device.input(action.args);
+        if (
+            bottomTask &&
+            nodes[0]?.package &&
+            ((plan.action === 'scroll' && plan.direction === 'down') ||
+                (plan.action === 'swipe' && plan.direction === 'up'))
+        ) {
+            lastScroll = { app: nodes[0].package, state, image: frame.image };
+        } else {
+            stagnantScrolls = 0;
+        }
         history.push(plan.message);
         report(plan.message);
         await delay(550, undefined, { signal });
