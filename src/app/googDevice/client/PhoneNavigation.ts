@@ -1,5 +1,13 @@
-type DeviceStatus = { serial: string; running: boolean; review: boolean; reached: number; message: string };
-type Proposal = { id: string; image: string; x: number; y: number };
+type DeviceStatus = {
+    serial: string;
+    status: string;
+    review: boolean;
+    goal: string;
+    notes: string[];
+    history: string[];
+    message: string;
+};
+type Proposal = { id: string; image: string; label: string; point?: { x: number; y: number } };
 type Status = { devices: DeviceStatus[]; proposal?: Proposal };
 
 async function request<T>(action: string, data: object): Promise<T> {
@@ -9,7 +17,7 @@ async function request<T>(action: string, data: object): Promise<T> {
         body: JSON.stringify(data),
     });
     const result = await response.json();
-    if (!response.ok) throw Error(result.error || 'Phone navigation is unavailable.');
+    if (!response.ok) throw Error(result.error || 'Phone Agent is unavailable.');
     return result;
 }
 
@@ -18,175 +26,240 @@ let savedPanel: HTMLDialogElement | undefined;
 export function phoneNavigationButton(selected: () => string[]): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = 'Phone navigation';
-    button.onclick = () => showNavigation(selected());
+    button.textContent = 'Phone Agent';
+    button.onclick = () => showAgent(selected());
     return button;
 }
 
-function showNavigation(targets: string[]): void {
+function showAgent(targets: string[]): void {
     savedPanel?.close();
     const panel = document.createElement('dialog');
     savedPanel = panel;
-    panel.setAttribute('aria-label', 'Phone navigation');
-    panel.style.cssText = 'width:min(36rem,90vw);max-height:86vh;overflow:auto;padding:1.25rem;border-radius:8px;';
+    panel.setAttribute('aria-label', 'Phone Agent');
+    panel.style.cssText =
+        'width:min(92rem,94vw);max-height:90vh;overflow:auto;padding:1.25rem;border-radius:8px;color:#eef4ff;background:#101a2d;';
     panel.innerHTML = `
-        <h2>Phone navigation</h2>
-        <p>Open the starting web page on each phone.</p>
-        <p data-role="selection"></p>
-        <p><label>Find the next <select data-role="kind"><option value="page">Page</option><option value="article">Article</option></select></label></p>
-        <p><label>Pages or articles to open <input data-role="count" type="number" min="1" placeholder="Until no next control"> </label></p>
-        <p><label><input data-role="vision" type="checkbox"> Send screenshots to hosted Featherless to find missing controls</label></p>
-        <p><label><input data-role="reveal" type="checkbox"> Tap visible text to reveal hidden controls</label></p>
-        <p><button data-role="start" type="button">Start on selected phones</button>
-            <button data-role="all" type="button">Start on all connected phones</button>
-            <button data-role="stop-all" type="button">Stop all runs</button></p>
-        <p data-role="message" role="status"></p>
-        <ul data-role="devices" aria-label="Navigation results"></ul>
-        <section data-role="review" hidden>
-            <h3 data-role="review-title">Review the suggested tap</h3>
-            <canvas data-role="frame" style="max-width:100%;max-height:45vh;width:auto;height:auto;" aria-label="Phone screenshot with the proposed tap marked"></canvas>
-            <p><button type="button" data-decision="advance">Approve Next</button>
-                <button type="button" data-decision="close">Approve Close</button>
-                <button type="button" data-decision="skip">Skip this tap</button></p>
-        </section>
-        <button data-role="close" type="button">Close</button>
+        <h2>Phone Agent</h2>
+        <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center">
+          <label>Send to <select data-role="scope"><option value="one">Active phone</option><option value="selected">Selected phones</option><option value="all">All connected phones</option></select></label>
+          <label>Active phone <select data-role="device" aria-label="Active phone"></select></label>
+          <button data-role="refresh" type="button">Refresh phones</button>
+          <button data-role="stop" type="button">Stop active</button>
+          <button data-role="stop-all" type="button">Stop all</button>
+          <button data-role="close" type="button">Close</button>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:1rem;flex-wrap:wrap;margin-top:1rem">
+          <div data-role="screens" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.65rem;flex:2 1 32rem" aria-label="Interactive phone mirrors"></div>
+          <section style="flex:1 1 21rem;min-width:0;">
+            <h3 data-role="title">Chat</h3>
+            <ol data-role="chat" role="log" aria-live="polite" style="max-height:24rem;overflow:auto;padding-left:1.5rem"></ol>
+            <section data-role="review" hidden>
+                <h4 data-role="review-title">Review the suggested action</h4>
+                <canvas data-role="frame" style="max-width:100%;max-height:45vh;width:auto;height:auto;" aria-label="Phone screenshot for review"></canvas>
+                <p><button data-role="approve" type="button">Approve</button> <button data-role="skip" type="button">Skip</button></p>
+            </section>
+            <form data-role="form">
+                <label for="phone-agent-message">Message</label>
+                <textarea data-role="message" id="phone-agent-message" required maxlength="1500" rows="3"
+                    placeholder="What would you like the phone to do?" style="display:block;width:100%;box-sizing:border-box"></textarea>
+                <label><input data-role="share" type="checkbox"> Send phone screenshots to Featherless for this task</label>
+                <p><button type="submit" data-role="send">Send</button> <button type="button" data-role="follow">Continue with follow-up</button></p>
+            </form>
+            <p data-role="status" role="status"></p>
+          </section>
+        </div>
     `;
     const get = <T extends HTMLElement>(role: string): T => panel.querySelector('[data-role="' + role + '"]') as T;
-    const field = get<HTMLInputElement>('count');
-    const message = get('message');
-    const frame = get<HTMLCanvasElement>('frame');
+    const picker = get<HTMLSelectElement>('device');
+    const scope = get<HTMLSelectElement>('scope');
+    const field = get<HTMLTextAreaElement>('message');
+    const share = get<HTMLInputElement>('share');
+    const canvas = get<HTMLCanvasElement>('frame');
+    const status = get('status');
+    const chat = get('chat');
     const review = get('review');
+    const tiles = new Map<string, HTMLElement>();
+    let connected: string[] = [];
     let serial = targets[0] || '';
     let current: Proposal | undefined;
     let version = 0;
     let polling = 0;
-    let lastDevices = '';
-    let starting = false;
-
-    get('selection').textContent = targets.length
-        ? 'Selected: ' + targets.join(', ')
-        : 'No devices selected in the list.';
-    get<HTMLButtonElement>('start').disabled = !targets.length;
-    get<HTMLButtonElement>('close').onclick = () => panel.close();
+    let snapshot = '';
+    let sending = false;
+    scope.value = targets.length > 1 ? 'selected' : 'one';
 
     function report(error: unknown): void {
-        message.textContent = error instanceof Error ? error.message : String(error);
+        status.textContent = error instanceof Error ? error.message : String(error);
     }
 
     function draw(proposal?: Proposal): void {
         current = proposal;
-        frame.width = 0;
+        canvas.width = 0;
         review.hidden = true;
         if (!proposal) return;
         const phone = serial;
         const image = new Image();
         image.onload = () => {
-            if (!panel.open || current !== proposal || serial !== phone) return;
-            const ctx = frame.getContext('2d');
-            if (!ctx) return;
-            frame.width = image.width;
-            frame.height = image.height;
-            ctx.drawImage(image, 0, 0);
-            ctx.beginPath();
-            ctx.arc(
-                (proposal.x * image.width) / 1000,
-                (proposal.y * image.height) / 1000,
-                Math.max(12, image.width / 30),
-                0,
-                2 * Math.PI,
-            );
-            ctx.strokeStyle = '#ff9300';
-            ctx.lineWidth = Math.max(4, image.width / 100);
-            ctx.stroke();
-            get('review-title').textContent = 'Review the suggested tap on ' + phone;
+            if (!panel.open || current !== proposal || phone !== serial) return;
+            const context = canvas.getContext('2d');
+            if (!context) return;
+            canvas.width = image.width;
+            canvas.height = image.height;
+            context.drawImage(image, 0, 0);
+            if (proposal.point) {
+                context.beginPath();
+                context.arc(proposal.point.x, proposal.point.y, Math.max(12, image.width / 30), 0, 2 * Math.PI);
+                context.strokeStyle = '#ff9300';
+                context.lineWidth = Math.max(4, image.width / 100);
+                context.stroke();
+            }
+            get('review-title').textContent = proposal.label + ' · ' + phone;
             review.hidden = false;
         };
         image.src = proposal.image;
     }
 
-    async function poll(): Promise<void> {
-        const observed = ++version;
-        window.clearTimeout(polling);
-        if (!panel.open) return;
+    function selectDevice(id: string): void {
+        serial = id;
+        picker.value = id;
+        draw();
+        snapshot = '';
+        void poll();
+    }
+
+    async function refresh(): Promise<void> {
         try {
-            const state = await request<Status>('status', { serial, known: current?.id });
-            if (observed !== version || !panel.open) return;
-            const devices = state.devices;
-            const selected = devices.find((device) => device.serial === serial);
-            if (state.proposal) draw(state.proposal);
-            else if (!selected?.review && current) draw();
-            const digest = JSON.stringify([serial, devices]);
-            if (lastDevices !== digest) {
-                lastDevices = digest;
-                const list = get('devices');
-                list.textContent = '';
-                devices.forEach((device) => {
-                    const row = document.createElement('li');
-                    const focus = document.createElement('button');
-                    focus.type = 'button';
-                    focus.textContent = device.serial + (device.review ? ' · Tap needs review' : '');
-                    focus.setAttribute('aria-pressed', String(device.serial === serial));
-                    focus.onclick = () => {
-                        serial = device.serial;
-                        draw();
-                        void poll();
-                    };
-                    const stop = document.createElement('button');
-                    stop.type = 'button';
-                    stop.textContent = 'Stop';
-                    stop.disabled = !device.running;
-                    stop.onclick = () => {
-                        void request('stop', { serial: device.serial }).then(poll).catch(report);
-                    };
-                    row.append(
-                        focus,
-                        document.createTextNode(' ' + device.reached + ' verified · ' + device.message + ' '),
-                        stop,
-                    );
-                    list.append(row);
-                });
+            const response = await fetch('/devices', { cache: 'no-store' });
+            const data = await response.json();
+            if (!response.ok || !Array.isArray(data.devices)) throw Error('Cannot list authorized Android devices.');
+            if (!panel.open) return;
+            connected = data.devices;
+            if (!connected.includes(serial)) serial = connected[0] || '';
+            picker.textContent = '';
+            for (const id of connected) picker.add(new Option(id, id));
+            picker.value = serial;
+            for (const [id, tile] of tiles) {
+                if (!connected.includes(id)) {
+                    tile.remove();
+                    tiles.delete(id);
+                }
             }
-            polling = window.setTimeout(() => void poll(), 900);
+            for (const id of connected) {
+                if (tiles.has(id)) continue;
+                const card = document.createElement('section');
+                card.style.cssText =
+                    'padding:.4rem;background:#17253b;border:1px solid #354963;border-radius:8px;min-width:0';
+                const title = document.createElement('button');
+                title.type = 'button';
+                title.textContent = id;
+                title.onclick = () => selectDevice(id);
+                const frame = document.createElement('iframe');
+                frame.title = 'Interactive phone screen for ' + id;
+                frame.src = '/legacy/view/' + encodeURIComponent(id) + '?embedded=1';
+                frame.style.cssText = 'display:block;border:0;width:100%;height:29rem';
+                card.append(title, frame);
+                tiles.set(id, card);
+                get('screens').append(card);
+            }
+            if (!connected.length) status.textContent = 'Connect and authorize Android devices in ADB first.';
+            await poll();
         } catch (error: unknown) {
-            if (observed === version && panel.open) report(error);
+            report(error);
         }
     }
 
-    async function start(all: boolean): Promise<void> {
-        if (starting || !field.reportValidity()) return;
-        starting = true;
+    async function poll(): Promise<void> {
+        const seen = ++version;
+        window.clearTimeout(polling);
+        if (!panel.open) return;
+        try {
+            const data = await request<Status>('status', { serial, known: current?.id });
+            if (!panel.open || seen !== version) return;
+            const active = data.devices.find((d) => d.serial === serial);
+            if (data.proposal) draw(data.proposal);
+            else if (current && !active?.review) draw();
+            const stamp = JSON.stringify([serial, data.devices]);
+            if (stamp !== snapshot) {
+                snapshot = stamp;
+                for (const [id, card] of tiles) {
+                    const entry = data.devices.find((d) => d.serial === id);
+                    card.querySelector('button')!.textContent =
+                        id + (entry?.review ? ' · Review' : entry ? ' · ' + entry.status : '');
+                    card.style.borderColor = id === serial ? '#8ec6ff' : '#354963';
+                }
+                get('title').textContent = serial ? 'Chat · ' + serial : 'Chat';
+                chat.textContent = '';
+                if (active) {
+                    const messages = [
+                        'You: ' + active.goal,
+                        ...active.notes.map((note) => 'You: ' + note),
+                        ...active.history.map((line) => 'Agent: ' + line),
+                        'Agent: ' + active.message,
+                    ];
+                    for (const line of [...new Set(messages)]) {
+                        const item = document.createElement('li');
+                        item.textContent = line;
+                        chat.append(item);
+                    }
+                    chat.scrollTop = chat.scrollHeight;
+                }
+            }
+            polling = window.setTimeout(() => void poll(), 1100);
+        } catch (error: unknown) {
+            if (panel.open && seen === version) report(error);
+        }
+    }
+
+    async function send(followUp: boolean): Promise<void> {
+        if (sending || !field.reportValidity()) return;
+        if (!share.checked) {
+            report('Enable screenshot sharing before sending the task.');
+            return;
+        }
+        const all = scope.value === 'all';
+        const requested = scope.value === 'selected' ? targets : serial ? [serial] : [];
+        if (!all && !requested.length) {
+            report('Choose at least one phone.');
+            return;
+        }
+        sending = true;
         try {
             const result = await request<{ started: string[] }>('start', {
-                targets,
+                targets: requested,
                 all,
-                count: field.value ? field.valueAsNumber : null,
-                kind: get<HTMLSelectElement>('kind').value,
-                reveal: get<HTMLInputElement>('reveal').checked,
-                vision: get<HTMLInputElement>('vision').checked,
+                message: field.value,
+                share: true,
+                followUp,
             });
-            serial = result.started[0] || serial;
+            serial = result.started.includes(serial) ? serial : result.started[0];
+            picker.value = serial;
             draw();
-            message.textContent = 'Started on ' + result.started.length + ' phone(s).';
+            field.value = '';
+            status.textContent = 'Sent to ' + result.started.length + ' phone(s).';
             await poll();
         } catch (error: unknown) {
             report(error);
         } finally {
-            starting = false;
+            sending = false;
         }
     }
 
-    get('start').onclick = () => void start(false);
-    get('all').onclick = () => void start(true);
+    function decide(decision: boolean): void {
+        if (current) void request('decide', { serial, id: current.id, decision }).then(poll).catch(report);
+    }
+    get<HTMLFormElement>('form').onsubmit = (event) => {
+        event.preventDefault();
+        void send(false);
+    };
+    get('follow').onclick = () => void send(true);
+    get('approve').onclick = () => decide(true);
+    get('skip').onclick = () => decide(false);
+    get('close').onclick = () => panel.close();
+    get('refresh').onclick = () => void refresh();
+    get('stop').onclick = () => void request('stop', { serial }).then(poll).catch(report);
     get('stop-all').onclick = () => void request('stop', { all: true }).then(poll).catch(report);
-    panel.querySelectorAll<HTMLButtonElement>('button[data-decision]').forEach((button) => {
-        button.onclick = () => {
-            const proposal = current;
-            if (!proposal) return;
-            void request('decide', { serial, id: proposal.id, decision: button.dataset.decision })
-                .then(poll)
-                .catch(report);
-        };
-    });
+    picker.onchange = () => selectDevice(picker.value);
+    scope.options[1].disabled = !targets.length;
     panel.addEventListener(
         'close',
         () => {
@@ -199,5 +272,5 @@ function showNavigation(targets: string[]): void {
     );
     document.body.append(panel);
     panel.showModal();
-    void poll();
+    void refresh();
 }

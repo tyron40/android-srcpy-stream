@@ -26,7 +26,7 @@ const fastCapture = (serial: string): Promise<Buffer> => new Promise((resolve, r
         else reject(new Error('Direct screenshot unsupported: ' + err));
     });
 });
-const legacySerial = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const legacySerial = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.:\[\]-]{1,128}$/.test(value);
 const localOnly = (address?: string): boolean => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 import { createPhoneNavigation } from '../goog-device/services/PhoneNavigationService';
 import { EnvName } from '../EnvName';
@@ -173,7 +173,7 @@ export class HttpServer extends TypedEmitter<HttpServerEvents> implements Servic
                 args = ['-s', serial, 'shell', 'input', 'tap', String(body.x), String(body.y)];
             } else if (body.type === 'text' && typeof body.text === 'string' && body.text.length > 0 && body.text.length <= 200 && /^[\\x20-\\x7E]+$/.test(body.text)) {
                 // ADB input text uses %s to represent spaces; keep one short command per keystroke.
-                args = ['-s', serial, 'shell', 'input', 'text', body.text.replace(/ /g, '%s')];
+                args = ['-s', serial, 'shell', 'input', 'text',  "'" + body.text.replace(/ /g, '%s').replace(/'/g, "'\\''") + "'"];
             } else if (body.type === 'keyboard' && [7, 21, 22, 66, 67, 61, 62, 111, 112, 122, 123].includes(body.keyCode)) {
                 args = ['-s', serial, 'shell', 'input', 'keyevent', String(body.keyCode)];
             } else if (body.type === 'swipe' && [body.x1, body.y1, body.x2, body.y2].every((n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 5000) && Number.isInteger(body.duration) && body.duration >= 80 && body.duration <= 5000) {
@@ -293,6 +293,12 @@ const legacyHtml = `<!doctype html><html><head><meta name="viewport" content="wi
 <script>
 const device=document.getElementById('device'),status=document.getElementById('status'),workspace=document.getElementById('workspace');let width=220,serials=[],viewers=new Map();
 const preferredSerial=window.__PREFERRED_SERIAL__;
+const embedded=new URLSearchParams(location.search).get('embedded')==='1'&&Boolean(preferredSerial);
+if(embedded){
+ document.querySelector('header').hidden=true;document.querySelector('header').style.display='none';
+ document.querySelector('.toolbar').style.display='none';
+ workspace.style.padding='4px';status.style.padding='4px';width=320;
+}
 function report(message){status.textContent=message;}
 async function send(serial,body){try{const r=await fetch('/legacy/input/'+encodeURIComponent(serial),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());}catch(e){report('Input failed on '+serial+': '+e.message);}}
 function createViewer(serial){if(viewers.has(serial))return;const card=document.createElement('section');card.className='phone';card.style.width=width+'px';card.tabIndex=0;const head=document.createElement('div');head.className='phone-head';const name=document.createElement('strong');name.textContent=serial;const close=document.createElement('button');close.textContent='×';close.title='Close this viewer';head.append(name,close);
@@ -308,7 +314,7 @@ img.addEventListener('pointercancel',()=>{state.pointer=null;});img.addEventList
 card.addEventListener('keydown',e=>{if(e.target!==card)return;const keys={Enter:66,Backspace:67,Escape:4,ArrowLeft:21,ArrowRight:22,Tab:61,' ':62,Delete:112};const key=keys[e.key];if(key){e.preventDefault();send(serial,{type:'keyboard',keyCode:key});return;}if(e.key.length===1&&/^[ -~]$/.test(e.key)){e.preventDefault();send(serial,{type:'text',text:e.key});}});
 async function frame(){if(state.busy||!state.active||document.hidden||state.pointer)return;state.busy=true;try{const r=await fetch('/legacy/screen/'+encodeURIComponent(serial)+'?t='+Date.now());if(!r.ok)throw Error(await r.text());const blob=await r.blob();const u=URL.createObjectURL(blob);await new Promise((resolve,reject)=>{const probe=new Image();probe.onload=resolve;probe.onerror=()=>reject(Error('Invalid PNG'));probe.src=u;});if(!state.active){URL.revokeObjectURL(u);return;}img.src=u;if(state.url)URL.revokeObjectURL(state.url);state.url=u;report('Screen updated · '+serial+' · '+new Date().toLocaleTimeString());}catch(e){report('Screen capture failed · '+serial+' · '+e.message);}finally{state.busy=false;}}
 frame();state.timer=setInterval(frame,900);}
-async function refresh(){try{const r=await fetch('/devices');if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();serials=Array.isArray(j.devices)?j.devices:[];const selected=device.value;device.replaceChildren();for(const id of serials){const option=document.createElement('option');option.value=id;option.textContent=id;device.append(option);}if(serials.includes(selected))device.value=selected;else if(preferredSerial&&serials.includes(preferredSerial))device.value=preferredSerial;report(serials.length?serials.length+' device(s) detected. Select a phone and choose Add viewer.':'No authorized devices. Check USB debugging and ADB authorization.');if(!viewers.size&&device.value)createViewer(device.value);}catch(e){report('Cannot connect to local companion: '+e.message);}}
+async function refresh(){try{const r=await fetch('/devices');if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();serials=Array.isArray(j.devices)?j.devices:[];const selected=device.value;device.replaceChildren();for(const id of serials){const option=document.createElement('option');option.value=id;option.textContent=id;device.append(option);}if(serials.includes(selected))device.value=selected;else if(preferredSerial&&serials.includes(preferredSerial))device.value=preferredSerial;report(serials.length?serials.length+' device(s) detected. Select a phone and choose Add viewer.':'No authorized devices. Check USB debugging and ADB authorization.');if(embedded){if(serials.includes(preferredSerial)&&!viewers.size)createViewer(preferredSerial);else if(!serials.includes(preferredSerial))report('This phone is disconnected.');}else if(!viewers.size&&device.value)createViewer(device.value);}catch(e){report('Cannot connect to local companion: '+e.message);}}
 document.getElementById('refresh').addEventListener('click',refresh);document.getElementById('add').addEventListener('click',()=>{if(device.value)createViewer(device.value);});document.querySelectorAll('[data-size]').forEach(b=>b.addEventListener('click',()=>{width=Number(b.dataset.size);document.querySelectorAll('[data-size]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));for(const v of viewers.values())v.card.style.width=width+'px';}));document.querySelector('[data-size="220"]').setAttribute('aria-pressed','true');
 document.getElementById('layout').addEventListener('change',e=>{const value=e.target.value;workspace.style.flexDirection=value==='column'?'column':'row';workspace.style.flexWrap=value==='row'?'nowrap':'wrap';workspace.style.overflowX=value==='row'?'auto':'visible';});refresh();
 </script></body></html>`;

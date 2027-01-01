@@ -226,19 +226,19 @@ Currently, support of WebSocket protocol added to v1.19 of scrcpy
 [workers]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API
 [webcodecs]: https://w3c.github.io/webcodecs/
 
-### Phone navigation in ws-scrcpy
+### Phone Agent
 
-On the local Android device list, select phones and open **Phone navigation**.
-The same panel is available inside an Android scrcpy viewer. Start from an
-article already open on each phone and run navigation on the selection or on
-all authorized ADB devices. Each device has its own progress and can be stopped
-individually. Leave the count blank to continue until a page has no usable Next
-control. The app also stops on a repeated destination or a protected prompt.
+Open **Phone Agent** from the Android device list or a scrcpy viewer in your
+local dashboard. The chat displays live, interactive mirrors and runs tasks
+independently on the active phone, the selected phones, or all authorized
+ADB devices. Type a task in ordinary language and enable screenshot sharing.
+The agent uses the hosted Featherless relay configured for the Windows
+companion and sends each phone's current screenshot separately.
 
-Enable hosted vision to let Featherless identify a missing control from a
-screenshot. Review the marked tap for the particular phone before applying it.
-The default integration uses the existing Render relay. Set
-`FEATHERLESS_API_KEY` in the **local ws-scrcpy server environment** to use your
-Featherless account directly. Provider quotas apply. These controls are
-available from the local dashboard at `http://localhost:8000` (or the
-configured local port).
+The agent checks the screen after each action. It remembers recent progress
+and recovers from interruptions during the task. Select a phone to see its
+chat, review a suggested tap or text entry, or stop its run. Use **Continue
+with follow-up** to answer a question or redirect a paused task while keeping
+its original request. Conversations and screen history stay in memory for the
+running companion session. Hosted inference is subject to the relay's
+shared usage quota.

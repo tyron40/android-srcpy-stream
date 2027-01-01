@@ -1,21 +1,5 @@
 const { setTimeout: wait } = require('timers/promises');
 
-const browsers = new Map([
-    ['com.android.chrome', ['url_bar']],
-    ['org.mozilla.firefox', ['mozac_browser_toolbar_url_view']],
-    ['com.microsoft.emmx', ['url_bar']],
-    ['com.sec.android.app.sbrowser', ['location_bar_edit_text']],
-    ['com.brave.browser', ['url_bar']],
-]);
-const blocked =
-    /^(?:subscribe to (?:continue|read).*|(?:sign|log) in to continue.*|accept (?:all )?cookies|manage (?:consent|cookie preferences)|verify (?:that )?you are human.*|confirm (?:purchase|payment).*|this content is (?:for|exclusive to) subscribers.*)$/i;
-const dismiss =
-    /^(?:close(?: (?:popup|pop-up|dialog|overlay|interstitial|ad|advertisement|offer))?|dismiss(?: (?:popup|dialog|ad))?|no thanks|not now|skip (?:ad|offer)|[×✕✖]|x)$/i;
-const modal = /dialog|alertdialog|popup|modal|interstitial/i;
-const pageControl = /^(?:next page|go to next page|continue reading)(?:\s*[›»→])?$/i;
-const articleControl = /^(?:next (?:article|story)|go to next (?:article|story))(?:\s*[›»→])?$/i;
-const explicitClose = /^(?:close (?:pop-up|popup|overlay|interstitial|ad|advertisement)|skip ad)$/i;
-
 function decode(value) {
     return value
         .replace(/&(#x[\da-f]+|#\d+|amp|quot|apos|lt|gt);/gi, (entity, key) => {
@@ -52,6 +36,7 @@ function parseScreen(xml) {
             clickable: attrs.clickable === 'true',
             scrollable: attrs.scrollable === 'true',
             enabled: attrs.enabled === 'true',
+            focused: attrs.focused === 'true',
             password: attrs.password === 'true',
             bounds,
             parent: stack.at(-1),
@@ -62,196 +47,174 @@ function parseScreen(xml) {
     return nodes;
 }
 
-function ancestry(node, predicate) {
-    for (let item = node; item; item = item.parent) {
-        if (predicate(item)) return item;
+const sensitive =
+    /(?:sign[ -]?in|log[ -]?in|pass(?:word|code|key)|verification|captcha|payment|billing|security|permissions?|install|factory reset|unlock|bootloader|device admin|approve|grant access|subscribe)/i;
+const edits =
+    /^(?:save|create|add(?: event)?|send|submit|post|publish|delete|remove|buy|order|confirm|restore|allow|accept|join|connect|enable|disable|apply|ok|done|share|invite|continue|yes|start|go)(?:\b|$)/i;
+const inspectOnly = /^(?:find|search|open|go to|navigate to|look|view|show|read|scroll)\b/i;
+const safeLabel = /^[\p{L}\p{N}\s.,'’%+@:_!?()/&×–-]+$/u;
+const usable = (node) => node.enabled && node.bounds && !node.password;
+
+function describe(nodes) {
+    const items = [];
+    for (const node of nodes) {
+        const label = node.label.slice(0, 180);
+        if (!label || !usable(node)) continue;
+        let hit = node;
+        while (hit && !hit.clickable) hit = hit.parent;
+        const target = hit && usable(hit) ? hit : undefined;
+        items.push({ id: String(items.length), label, node, target });
+        if (items.length >= 110) break;
     }
-    return undefined;
+    return items;
 }
 
-function inspect(nodes) {
-    const address = nodes.find((node) => browsers.get(node.package)?.some((id) => node.id.endsWith('/' + id)));
-    const page = nodes.find((node) => node.package === address?.package && /\bWebView$/i.test(node.type));
-    let url;
-    try {
-        const value = address?.text || '';
-        const candidate = /^(https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?:[:/?#]|$)/i.test(value)
-            ? new URL(value.includes('://') ? value : 'https://' + value)
-            : null;
-        if (candidate && !candidate.username && !candidate.password) {
-            candidate.hash = '';
-            url = candidate;
-        }
-    } catch {
-        /* An incomplete address is common during page transitions. */
-    }
-    const content = nodes.filter(
-        (node) =>
-            node.package === address?.package &&
-            (ancestry(node, (item) => item === page) ||
-                ancestry(node, (item) => modal.test(item.type + ' ' + item.id))),
+function signature(nodes) {
+    return JSON.stringify(nodes.map((n) => [n.package, n.id, n.type, n.bounds, n.label, n.enabled, n.password]));
+}
+
+function onProtectedScreen(nodes) {
+    return nodes.some(
+        (n) =>
+            n.password || /(?:^com\.android\.permissioncontroller$|^com\.android\.packageinstaller$)/.test(n.package),
     );
-    const pageNumber = content.map((node) => /^page (\d+) of \d+$/i.exec(node.label)?.[1]).find(Boolean);
-    const identity = JSON.stringify([url?.href, pageNumber]);
-    const context = [url?.href, content.map((node) => [node.label, node.id, node.bounds])];
-    return { address, page, url, identity, pageNumber, content, signature: JSON.stringify(context) };
 }
 
-async function navigatePhone(device, { count, kind, reveal, signal, report, vision, delay = wait }) {
-    const seen = new Set();
-    const tried = new Set();
-    const revealed = new Set();
-    const visionTried = new Set();
-    let visionUnavailable = false;
-    let pending;
-    let origin;
-    const finish = (message) => ({ reached: Math.max(0, seen.size - 1), requested: count, message });
-    let misses = 0;
-    for (;;) {
-        signal?.throwIfAborted();
-        const screen = inspect(await device.observe(signal));
-        if (!screen.url || !screen.page) {
-            if (++misses < 3) {
-                await delay(650, undefined, { signal });
+function targetPoint(bounds, frame) {
+    const x = Math.floor((bounds[0] + bounds[2]) / 2);
+    const y = Math.floor((bounds[1] + bounds[3]) / 2);
+    return x >= 0 && x < frame.width && y >= 0 && y < frame.height ? { x, y } : null;
+}
+
+function actionFor(plan, nodes, items, frame, goal) {
+    if (plan.action === 'back' || plan.action === 'home') {
+        return { args: ['keyevent', plan.action === 'back' ? 4 : 3], review: false };
+    }
+    if (plan.action === 'swipe') {
+        const vectors = {
+            up: [0.5, 0.78, 0.5, 0.3],
+            down: [0.5, 0.3, 0.5, 0.78],
+            left: [0.78, 0.5, 0.28, 0.5],
+            right: [0.28, 0.5, 0.78, 0.5],
+        };
+        if (!Object.hasOwn(vectors, plan.direction)) return null;
+        const points = vectors[plan.direction].map((n, i) => Math.floor(n * (i % 2 ? frame.height : frame.width)));
+        return { args: ['swipe', ...points, 450], review: false };
+    }
+    if (plan.action === 'text') {
+        const focused = nodes.find((n) => n.focused && /EditText/.test(n.type));
+        // ADB's input text runs through a device shell. Admit only literal characters we can transport unchanged.
+        if (
+            !focused ||
+            focused.password ||
+            sensitive.test(focused.label + ' ' + focused.id) ||
+            typeof plan.text !== 'string' ||
+            !/^[a-z0-9 .,?!@+_-]{1,200}$/i.test(plan.text)
+        )
+            return null;
+        return {
+            args: ['text', "'" + plan.text.replace(/ /g, '%s') + "'"],
+            review: true,
+            label: 'Enter “' + plan.text + '”',
+        };
+    }
+    if (plan.action !== 'tap') return null;
+    const item = items.find(({ id }) => id === String(plan.target));
+    const point = item?.target
+        ? targetPoint(item.target.bounds, frame)
+        : [plan.x, plan.y].every((n) => Number.isInteger(n) && n >= 0 && n < 1000)
+        ? { x: Math.floor((plan.x * frame.width) / 1000), y: Math.floor((plan.y * frame.height) / 1000) }
+        : null;
+    if (!point) return null;
+    const covering = items.filter(
+        ({ node }) =>
+            node.bounds[0] <= point.x &&
+            node.bounds[2] > point.x &&
+            node.bounds[1] <= point.y &&
+            node.bounds[3] > point.y,
+    );
+    if ([item, ...covering].some((match) => match && sensitive.test(match.label))) return null;
+    // The visible control, rather than the model's own description, determines whether a tap can run automatically.
+    const label = item?.label || 'Tap the marked point';
+    const goalMentionsLabel = label.length >= 3 && goal.toLowerCase().includes(label.toLowerCase());
+    const navigation =
+        /^(?:close|dismiss|not now|no thanks|[×✕✖]|x|back|next (?:article|page|story)|search|calendar|chrome|browser|apps)$/i.test(
+            label,
+        );
+    const review =
+        !item?.target ||
+        !safeLabel.test(label) ||
+        covering.some((entry) => edits.test(entry.label)) ||
+        !(navigation || (inspectOnly.test(goal) && goalMentionsLabel && !edits.test(label)));
+    return { args: ['tap', point.x, point.y], review, label, point, grounded: Boolean(item?.target) };
+}
+
+async function runPhoneAgent(device, { goal, history, signal, planNext, approve, report, delay = wait }) {
+    const recent = new Map();
+    let unstable = 0;
+    while (true) {
+        signal.throwIfAborted();
+        const nodes = await device.observe();
+        if (onProtectedScreen(nodes))
+            return { status: 'waiting', message: 'This phone needs your attention on a protected screen.' };
+        const frame = await device.frame();
+        const items = describe(nodes);
+        const state = signature(nodes);
+        report('Inspecting the current screen.');
+        const plan = await planNext(
+            frame,
+            {
+                goal,
+                observations: items.map(({ id, label, target }) => ({ id, label, actionable: Boolean(target) })),
+                foreground: nodes[0]?.package,
+                history: history.slice(-12),
+            },
+            signal,
+        );
+        signal.throwIfAborted();
+        if (plan.action === 'ask' || plan.action === 'done') {
+            return { status: plan.action === 'ask' ? 'waiting' : 'done', message: plan.message };
+        }
+        const action = actionFor(plan, nodes, items, frame, goal);
+        if (!action)
+            return { status: 'waiting', message: 'The next action needs you to continue manually. ' + plan.message };
+        const key = JSON.stringify([state, action.args]);
+        const attempts = (recent.get(key) || 0) + 1;
+        recent.set(key, attempts);
+        if (attempts > 2)
+            return {
+                status: 'waiting',
+                message: 'The same action did not advance this phone. Tell me what to try next.',
+            };
+        const latest = await device.observe();
+        if (signature(latest) !== state || onProtectedScreen(latest)) {
+            if (++unstable > 3)
+                return {
+                    status: 'waiting',
+                    message: 'The screen keeps changing. Stop interacting briefly and try again.',
+                };
+            history.push('Screen changed while planning; action skipped.');
+            continue;
+        }
+        if (action.review) {
+            const allowed = await approve(frame, action, plan.message);
+            signal.throwIfAborted();
+            if (!allowed) return { status: 'waiting', message: 'Tap or text skipped. Tell me what to try next.' };
+            if (
+                signature(await device.observe()) !== state ||
+                (action.point && !action.grounded && (await device.frame()).image !== frame.image)
+            ) {
+                history.push('The screen changed before confirmation; action skipped.');
                 continue;
             }
-            break;
         }
-        misses = 0;
-        origin ??= screen.url.host;
-        if (screen.url.host !== origin) return finish('The website changed. Continue on the phone to review it.');
-        if (screen.content.some((node) => node.password || blocked.test(node.label))) {
-            return finish('A sign-in, consent, verification, or subscription screen needs your attention.');
-        }
-
-        const url = screen.url.href;
-        if (!seen.size) seen.add(screen.identity);
-        const inDialog = (node) => ancestry(node, (item) => modal.test(item.type + ' ' + item.id));
-        const close = screen.content.find(
-            (node) => node.enabled && (explicitClose.test(node.label) || (dismiss.test(node.label) && inDialog(node))),
-        );
-        const dialog = Boolean(close) || screen.content.some((node) => modal.test(node.type + ' ' + node.id));
-        if (
-            pending &&
-            !dialog &&
-            (url !== pending.url ||
-                (screen.pageNumber && pending.pageNumber && screen.pageNumber !== pending.pageNumber))
-        ) {
-            if (seen.has(screen.identity)) return finish('The browser returned to a page already visited.');
-            seen.add(screen.identity);
-            pending = undefined;
-            report('Verified page ' + (seen.size - 1) + (count ? ' of ' + count : '') + '.');
-            if (count && seen.size - 1 >= count) return finish('Reached the requested number of new pages.');
-        }
-        if (pending && !dialog) {
-            if (++pending.misses >= 3) return finish('The Next control did not lead to a verifiable new page.');
-            await delay(650, undefined, { signal });
-            continue;
-        }
-
-        const nextPattern = kind === 'article' ? articleControl : pageControl;
-        const next = screen.content.find((node) => node.enabled && nextPattern.test(node.label) && !inDialog(node));
-        const actions = close ? [{ node: close, label: 'Dismiss ' + close.label }] : [];
-        if (!dialog && next) actions.push({ node: next, label: 'Follow ' + next.label, next: true });
-
-        // A reveal tap must sit on visible article text with no actionable ancestor or overlap.
-        // This is opt-in because a site can attach listeners outside its accessibility tree.
-        const revealKey = JSON.stringify([url, dialog]);
-        if (reveal && !revealed.has(revealKey)) {
-            const articleText = screen.content.find(
-                (node) =>
-                    node.text.length >= 48 &&
-                    /TextView$/.test(node.type) &&
-                    (!dialog || inDialog(node)) &&
-                    !ancestry(node, (item) => item.clickable),
-            );
-            if (articleText)
-                actions.push({ node: articleText, label: 'Tap article text to reveal controls', reveal: true });
-        }
-        const scrollArea = dialog ? screen.content.find((node) => node.scrollable && inDialog(node)) : screen.page;
-        if (scrollArea) actions.push({ node: scrollArea, label: 'Scroll to find more controls', scroll: true });
-        const action = actions.find(({ label }) => !tried.has(JSON.stringify([screen.signature, label])));
-        if (vision && !visionUnavailable && (!action || action.scroll) && !visionTried.has(screen.signature)) {
-            visionTried.add(screen.signature);
-            const frame = await device.frame(signal);
-            const checked = inspect(await device.observe(signal));
-            if (checked.signature !== screen.signature || checked.address?.package !== screen.address.package) continue;
-            report('Checking the screenshot for a navigation control.');
-            const point = await vision.locate(frame, kind, signal).catch((error) => {
-                signal?.throwIfAborted();
-                visionUnavailable = true;
-                report(error.message);
-                return null;
-            });
-            if (point) {
-                const x = Math.floor((point.x * frame.width) / 1000);
-                const y = Math.floor((point.y * frame.height) / 1000);
-                const [left, top, right, bottom] = screen.page.bounds;
-                if (x >= left && x < right && y >= top && y < bottom) {
-                    const decision = await vision.approve(frame, point, signal);
-                    if (decision === 'close' || decision === 'advance') {
-                        const latest = inspect(await device.observe(signal));
-                        if (
-                            latest.signature !== screen.signature ||
-                            latest.address?.package !== screen.address.package ||
-                            (await device.frame(signal)).image !== frame.image
-                        ) {
-                            report('The screen changed before approval. No tap was sent.');
-                            continue;
-                        }
-                        await device.input(['tap', x, y], signal);
-                        report(
-                            decision === 'advance'
-                                ? 'Tapped the approved Next control.'
-                                : 'Tapped the approved close control.',
-                        );
-                        if (decision === 'advance') pending = { url, pageNumber: screen.pageNumber, misses: 0 };
-                        await delay(500, undefined, { signal });
-                        continue;
-                    }
-                    if (decision === 'timeout') return finish('The visual tap was not approved before it expired.');
-                }
-            }
-        }
-        if (!action)
-            return finish(
-                dialog ? 'A pop-up is open without a usable close control.' : 'No new navigation controls appeared.',
-            );
-        tried.add(JSON.stringify([screen.signature, action.label]));
-
-        const [left, top, right, bottom] = action.node.bounds;
-        const x = Math.floor((left + right) / 2);
-        const y = Math.floor((top + bottom) / 2);
-        if (
-            action.reveal &&
-            screen.content.some(
-                (node) =>
-                    node.clickable &&
-                    node.bounds[0] <= x &&
-                    node.bounds[2] > x &&
-                    node.bounds[1] <= y &&
-                    node.bounds[3] > y,
-            )
-        )
-            continue;
-
-        // Recheck the current screen before acting. A late dialog can cover the previous target.
-        const latest = inspect(await device.observe(signal));
-        if (latest.signature !== screen.signature || latest.address?.package !== screen.address.package) continue;
-        if (action.reveal) revealed.add(revealKey);
-        report(action.label + '.');
-        if (action.scroll) {
-            await device.input(
-                ['swipe', x, Math.floor(top + (bottom - top) * 0.78), x, Math.floor(top + (bottom - top) * 0.3), 450],
-                signal,
-            );
-        } else {
-            await device.input(['tap', x, y], signal);
-        }
-        if (action.next) pending = { url, pageNumber: screen.pageNumber, misses: 0 };
-        await delay(500, undefined, { signal });
+        unstable = 0;
+        signal.throwIfAborted();
+        await device.input(action.args);
+        history.push(plan.message);
+        report(plan.message);
+        await delay(550, undefined, { signal });
     }
-    return finish('The browser no longer exposes a page address. Keep a supported browser open on this phone.');
 }
 
-module.exports = { parseScreen, navigatePhone };
+module.exports = { parseScreen, runPhoneAgent };
