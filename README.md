@@ -242,3 +242,12 @@ with follow-up** to answer a question or redirect a paused task while keeping
 its original request. Conversations and screen history stay in memory for the
 running companion session. Hosted inference is subject to the relay's
 shared usage quota.
+
+#### Recovering from ads
+
+The Phone Agent remembers the last task screen, waits for delayed close
+controls, and reevaluates each successive pop-up. It can try a confirmed clear
+area of the ad to reveal the controls and use Android Back if the ad redirects
+the phone. If needed, it reopens the original app or supported browser page.
+Successful close controls are remembered separately for each phone during the
+companion session.

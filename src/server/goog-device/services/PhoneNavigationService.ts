@@ -14,6 +14,7 @@ type Session = {
     goal: string;
     notes: string[];
     history: string[];
+    learned: Map<string, string>;
     status: string;
     message: string;
     proposal?: Proposal;
@@ -106,6 +107,9 @@ export function createPhoneNavigation(): Router {
                 try {
                     await adb(serial, ['shell', 'uiautomator', 'dump', remote]);
                     return parseScreen((await adb(serial, ['shell', 'cat', remote])).stdout.toString('utf8'));
+                } catch {
+                    signal.throwIfAborted();
+                    return [];
                 } finally {
                     await adb(serial, ['shell', 'rm', '-f', remote]).catch(() => undefined);
                 }
@@ -113,6 +117,44 @@ export function createPhoneNavigation(): Router {
             async input(args: Array<string | number>) {
                 signal.throwIfAborted();
                 await adb(serial, ['shell', 'input', ...args.map(String)]);
+            },
+            async reopen(packageName: string, url?: string) {
+                signal.throwIfAborted();
+                if (!/^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/i.test(packageName)) {
+                    throw Error('Could not identify the original app.');
+                }
+                if (url) {
+                    const target = new URL(url);
+                    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+                        throw Error('This page needs to be reopened manually.');
+                    }
+                    const quoted = "'" + target.href.replace(/'/g, "'\\''") + "'";
+                    await adb(serial, [
+                        'shell',
+                        'am',
+                        'start',
+                        '-a',
+                        'android.intent.action.VIEW',
+                        '-d',
+                        quoted,
+                        '-p',
+                        packageName,
+                    ]);
+                } else {
+                    await adb(serial, [
+                        'shell',
+                        'am',
+                        'start',
+                        '-a',
+                        'android.intent.action.MAIN',
+                        '-c',
+                        'android.intent.category.LAUNCHER',
+                        '-f',
+                        '0x10200000',
+                        '-p',
+                        packageName,
+                    ]);
+                }
             },
             async frame(): Promise<Frame> {
                 const { stdout } = await adb(serial, ['exec-out', 'screencap', '-p']);
@@ -127,6 +169,7 @@ export function createPhoneNavigation(): Router {
         void runPhoneAgent(device, {
             goal: session.goal,
             history: session.history,
+            learned: session.learned,
             signal,
             report,
             planNext(frame: Frame, context: object) {
@@ -204,6 +247,7 @@ export function createPhoneNavigation(): Router {
                     goal: old?.goal || goal,
                     notes: old ? [...old.notes, goal].slice(-5) : [],
                     history: old ? [...old.history, 'Follow-up received after: ' + old.message].slice(-12) : [],
+                    learned: runs.get(serial)?.learned || new Map(),
                     status: 'running',
                     message: 'Starting the task…',
                     controller: new AbortController(),

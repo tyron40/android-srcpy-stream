@@ -96,3 +96,135 @@ test('does not repeat a failed action forever', async () => {
     assert.equal(result.status, 'waiting');
     assert.equal(device.gestures.length, 2);
 });
+
+function recoveryPhone(stages, transition) {
+    let stage = 0;
+    let adWaits = 0;
+    const calls = [];
+    function refresh() {
+        const screen = stages[stage];
+        const dynamic = screen.after !== undefined && adWaits >= screen.after ? screen.delayed : [];
+        return parseScreen(
+            '<hierarchy><node class="android.widget.FrameLayout" package="' +
+                screen.app +
+                '" enabled="true" bounds="[0,0][400,800]">' +
+                [...screen.labels, ...dynamic]
+                    .map(
+                        (label, i) =>
+                            '<node class="android.widget.Button" package="' +
+                            screen.app +
+                            '" text="' +
+                            label +
+                            '" enabled="true" clickable="true" bounds="[20,' +
+                            (20 + i * 50) +
+                            '][180,' +
+                            (60 + i * 50) +
+                            ']"/>',
+                    )
+                    .join('') +
+                '</node></hierarchy>',
+        );
+    }
+    return {
+        calls,
+        observe: async () => refresh(),
+        frame: async () => ({ image: 'frame' + stage + ':' + adWaits, width: 400, height: 800 }),
+        input: async (args) => {
+            calls.push(args);
+            const next = transition(stage, args);
+            if (next !== stage) {
+                stage = next;
+                adWaits = 0;
+            }
+        },
+        reopen: async (app, url) => {
+            calls.push(['reopen', app, url]);
+            stage = stages.length - 1;
+        },
+        delay: async (ms) => {
+            if (ms === 1800) adWaits++;
+        },
+    };
+}
+
+test('waits for a delayed close on both ad stages and continues the Calendar task', async () => {
+    const app = 'com.example.calendar';
+    const device = recoveryPhone(
+        [
+            { app, labels: ['Open Calendar'] },
+            { app, labels: ['Advertisement', 'Open in Play Store'], after: 2, delayed: ['Close ad'] },
+            { app, labels: ['Advertisement', 'Open in Play Store'], after: 3, delayed: ['Close ad'] },
+            { app, labels: ['Calendar week'] },
+        ],
+        (stage, args) => {
+            assert.equal(args[0], 'tap');
+            assert.equal(args[2], stage ? 140 : 40);
+            return stage + 1;
+        },
+    );
+    const result = await run(device, {
+        delay: device.delay,
+        planNext: async (_frame, state) =>
+            state.observations[0].label === 'Calendar week'
+                ? { action: 'done', message: 'Week is visible.' }
+                : { action: 'tap', target: '0', message: 'Open Calendar' },
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(device.calls, [
+        ['tap', 100, 40],
+        ['tap', 100, 140],
+        ['tap', 100, 140],
+    ]);
+});
+
+test('uses Back and reopens the last app when a Store redirect persists', async () => {
+    const app = 'com.example.calendar';
+    const device = recoveryPhone(
+        [
+            { app, labels: ['Open Calendar'] },
+            { app: 'com.android.vending', labels: ['Install'] },
+            { app, labels: ['Calendar week'] },
+        ],
+        (stage, args) => {
+            if (stage) {
+                assert.deepEqual(args, ['keyevent', 4]);
+                return stage;
+            }
+            return 1;
+        },
+    );
+    const result = await run(device, {
+        delay: device.delay,
+        planNext: async (_frame, state) =>
+            state.observations[0].label === 'Calendar week'
+                ? { action: 'done', message: 'Week is visible.' }
+                : { action: 'tap', target: '0', message: 'Open Calendar' },
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(device.calls, [
+        ['tap', 100, 40],
+        ['keyevent', 4],
+        ['keyevent', 4],
+        ['reopen', app, undefined],
+    ]);
+});
+
+test('reveals hidden controls with one tap in a verified clear ad surface', () => {
+    const { createRecovery } = require('../src/server/goog-device/services/PhoneInterruption.cjs');
+    const recover = createRecovery('Open Calendar');
+    const frame = { width: 400, height: 800, image: 'ad' };
+    const nodes = [
+        { package: 'com.example.calendar', label: 'Advertisement', text: '', bounds: [0, 0, 400, 800] },
+        {
+            package: 'com.example.calendar',
+            label: 'Open in Play Store',
+            text: '',
+            bounds: [150, 600, 280, 720],
+            clickable: true,
+        },
+    ];
+    const items = nodes.map((node) => ({ node, label: node.label, target: node.clickable ? node : undefined }));
+    for (let n = 0; n < 8; n++) assert.equal(recover.step(nodes, items, frame).action, 'wait');
+    assert.deepEqual(recover.step(nodes, items, frame).args, ['tap', 48, 656]);
+    assert.equal(recover.step(nodes, items, frame).action, 'back');
+});

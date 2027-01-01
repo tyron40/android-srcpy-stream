@@ -1,4 +1,5 @@
 const { setTimeout: wait } = require('timers/promises');
+const { createRecovery, adCta } = require('./PhoneInterruption.cjs');
 
 function decode(value) {
     return value
@@ -133,7 +134,8 @@ function actionFor(plan, nodes, items, frame, goal) {
             node.bounds[1] <= point.y &&
             node.bounds[3] > point.y,
     );
-    if ([item, ...covering].some((match) => match && sensitive.test(match.label))) return null;
+    if ([item, ...covering].some((match) => match && (sensitive.test(match.label) || adCta.test(match.label))))
+        return null;
     // The visible control, rather than the model's own description, determines whether a tap can run automatically.
     const label = item?.label || 'Tap the marked point';
     const goalMentionsLabel = label.length >= 3 && goal.toLowerCase().includes(label.toLowerCase());
@@ -149,7 +151,34 @@ function actionFor(plan, nodes, items, frame, goal) {
     return { args: ['tap', point.x, point.y], review, label, point, grounded: Boolean(item?.target) };
 }
 
-async function runPhoneAgent(device, { goal, history, signal, planNext, approve, report, delay = wait }) {
+async function runPhoneAgent(device, { goal, history, signal, planNext, approve, report, learned, delay = wait }) {
+    const recovery = createRecovery(goal, learned);
+    async function rescue(action, nodes, state) {
+        if (action.action === 'ask') return { status: 'waiting', message: action.message };
+        report(action.message);
+        if (action.action === 'wait') {
+            await delay(1800, undefined, { signal });
+            return null;
+        }
+        const latest = await device.observe();
+        signal.throwIfAborted();
+        if (
+            onProtectedScreen(latest) ||
+            signature(latest) !== state ||
+            (action.frame && (await device.frame()).image !== action.frame)
+        ) {
+            recovery.mark(action, nodes, state, false);
+            await delay(550, undefined, { signal });
+            return null;
+        }
+        if (action.action === 'launch' || action.action === 'restore') await device.reopen(action.app, action.url);
+        else await device.input(action.action === 'back' ? ['keyevent', 4] : action.args);
+        recovery.mark(action, nodes, state);
+        history.push(action.message);
+        await delay(750, undefined, { signal });
+        return null;
+    }
+
     const recent = new Map();
     let unstable = 0;
     while (true) {
@@ -160,6 +189,12 @@ async function runPhoneAgent(device, { goal, history, signal, planNext, approve,
         const frame = await device.frame();
         const items = describe(nodes);
         const state = signature(nodes);
+        const interruption = recovery.step(nodes, items, frame);
+        if (interruption) {
+            const outcome = await rescue(interruption, nodes, state);
+            if (outcome) return outcome;
+            continue;
+        }
         report('Inspecting the current screen.');
         const plan = await planNext(
             frame,
@@ -168,10 +203,18 @@ async function runPhoneAgent(device, { goal, history, signal, planNext, approve,
                 observations: items.map(({ id, label, target }) => ({ id, label, actionable: Boolean(target) })),
                 foreground: nodes[0]?.package,
                 history: history.slice(-12),
+                ...recovery.context(),
             },
             signal,
         );
         signal.throwIfAborted();
+        if (plan.action === 'recover') {
+            const visual = recovery.step(nodes, items, frame, plan);
+            const outcome = await rescue(visual, nodes, state);
+            if (outcome) return outcome;
+            continue;
+        }
+        recovery.resume(nodes);
         if (plan.action === 'ask' || plan.action === 'done') {
             return { status: plan.action === 'ask' ? 'waiting' : 'done', message: plan.message };
         }
